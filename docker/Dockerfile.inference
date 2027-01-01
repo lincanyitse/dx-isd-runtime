@@ -3,6 +3,10 @@
 
 FROM ubuntu:22.04
 
+LABEL org.opencontainers.image.source="https://github.com/lincanyitse/dx-isd-runtime" \
+      org.opencontainers.image.description="dx-isd lightweight inference-only runtime (ONNX inference, model packages imported via HTTP)" \
+      org.opencontainers.image.licenses="MIT"
+
 ARG TARGETARCH=amd64
 ENV DEBIAN_FRONTEND=noninteractive
 

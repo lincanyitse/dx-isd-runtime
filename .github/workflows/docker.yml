@@ -66,7 +66,9 @@ jobs:
 
   build-arm64:
     name: Build & test linux/arm64 images
-    if: github.repository_visibility == 'public'
+    # 串行在 build-amd64 之后：首次发布新包时避免两个 job 并发创建同名包导致 GHCR 写入拒绝（denied）
+    needs: build-amd64
+    if: github.repository_visibility == 'public' && needs.build-amd64.result == 'success'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7

@@ -4,6 +4,10 @@
 
 FROM ubuntu:22.04
 
+LABEL org.opencontainers.image.source="https://github.com/lincanyitse/dx-isd-runtime" \
+      org.opencontainers.image.description="dx-isd full runtime: Rust ONNX inference + embedded Python training (no preset business labels)" \
+      org.opencontainers.image.licenses="MIT"
+
 ARG TARGETARCH=amd64
 ENV DEBIAN_FRONTEND=noninteractive
 
