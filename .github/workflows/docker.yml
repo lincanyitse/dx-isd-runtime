@@ -1,0 +1,128 @@
+name: Docker Images
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: "Push images to GHCR (leave false for build + test only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  build-amd64:
+    name: Build & test linux/amd64 images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system deps
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev
+
+      - name: Build linux/amd64 binaries & libonnxruntime
+        run: |
+          export PYO3_PYTHON=python3.12
+          (cd inference && cargo build --release)
+          mkdir -p dist
+          cp inference/target/release/intent-inference dist/inference-linux-amd64
+          python3 tools/fetch_ort.py --platform linux-x64 --out inference/lib
+
+      - name: Build amd64 Docker images
+        run: |
+          docker build -f docker/Dockerfile.full --build-arg TARGETARCH=amd64 -t dx-isd-ci:full-amd64 .
+          docker build -f docker/Dockerfile.inference --build-arg TARGETARCH=amd64 -t dx-isd-ci:inf-amd64 .
+
+      - name: End-to-end test amd64 Docker images (train in full image, serve ONNX in inference image)
+        run: python3 tools/test_docker.py --full-image dx-isd-ci:full-amd64 --inference-image dx-isd-ci:inf-amd64
+
+      - name: Push amd64 images to GHCR
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.push_images)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          VER="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VER="ci-${GITHUB_SHA::8}"; fi
+          IMAGE_LC=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IMG="ghcr.io/${IMAGE_LC}"
+          docker tag dx-isd-ci:full-amd64 "${IMG}:${VER}-amd64"
+          docker tag dx-isd-ci:inf-amd64 "${IMG}:${VER}-inference-amd64"
+          docker push "${IMG}:${VER}-amd64"
+          docker push "${IMG}:${VER}-inference-amd64"
+
+  build-arm64:
+    name: Build & test linux/arm64 images
+    if: github.repository_visibility == 'public'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system deps
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev
+
+      - name: Build native arm64 binaries
+        run: |
+          export PYO3_PYTHON=python3.12
+          (cd inference && cargo build --release)
+          mkdir -p dist
+          cp inference/target/release/intent-inference dist/inference-linux-arm64
+          python3 tools/fetch_ort.py --platform linux-aarch64 --out inference/lib
+
+      - name: Build arm64 Docker images
+        run: |
+          docker build --platform linux/arm64 -f docker/Dockerfile.full --build-arg TARGETARCH=arm64 -t dx-isd-ci:full-arm64 .
+          docker build --platform linux/arm64 -f docker/Dockerfile.inference --build-arg TARGETARCH=arm64 -t dx-isd-ci:inf-arm64 .
+
+      - name: End-to-end test arm64 Docker images on native arm64 runner
+        run: python3 tools/test_docker.py --full-image dx-isd-ci:full-arm64 --inference-image dx-isd-ci:inf-arm64
+
+      - name: Push arm64 images to GHCR
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.push_images)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          VER="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VER="ci-${GITHUB_SHA::8}"; fi
+          IMAGE_LC=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IMG="ghcr.io/${IMAGE_LC}"
+          docker tag dx-isd-ci:full-arm64 "${IMG}:${VER}-arm64"
+          docker tag dx-isd-ci:inf-arm64 "${IMG}:${VER}-inference-arm64"
+          docker push "${IMG}:${VER}-arm64"
+          docker push "${IMG}:${VER}-inference-arm64"
+
+  publish-manifests:
+    name: Merge multi-arch manifests on GHCR
+    needs: [build-amd64, build-arm64]
+    if: (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.push_images)) && github.repository_visibility == 'public' && (needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Create & push multi-arch manifests
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          VER="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VER="ci-${GITHUB_SHA::8}"; fi
+          IMAGE_LC=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IMG="ghcr.io/${IMAGE_LC}"
+          docker buildx imagetools create -t "${IMG}:${VER}" "${IMG}:${VER}-amd64" "${IMG}:${VER}-arm64"
+          docker buildx imagetools create -t "${IMG}:${VER}-inference" "${IMG}:${VER}-inference-amd64" "${IMG}:${VER}-inference-arm64"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            docker buildx imagetools create -t "${IMG}:latest" "${IMG}:${VER}"
+            docker buildx imagetools create -t "${IMG}:latest-inference" "${IMG}:${VER}-inference"
+          fi

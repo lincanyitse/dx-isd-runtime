@@ -1,0 +1,155 @@
+name: Release Binaries
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label (metadata only)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  single-binary:
+    name: Build ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            artifact: dx-isd-linux-x86_64
+            python: python3.12
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            artifact: dx-isd-windows-x86_64.exe
+            python: python
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            artifact: dx-isd-macos-arm64
+            python: python3.12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: inference -> target
+      - name: Install system deps (native Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - name: Build single binary and run native tests
+        shell: bash
+        run: |
+          export PYO3_PYTHON="${{ matrix.python }}"
+          python tools/package_single_binary.py --target "${{ matrix.target }}" --name "${{ matrix.artifact }}"
+          TEST_MODES="--mode infer-only"
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ] || [ "${{ matrix.target }}" = "x86_64-pc-windows-msvc" ]; then
+            TEST_MODES="$TEST_MODES --mode train --mode pkg"
+          fi
+          python tools/test_single_binary.py --binary "dist/${{ matrix.artifact }}" $TEST_MODES --workdir "$PWD/dist/test-work-${{ matrix.target }}"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}
+            dist/${{ matrix.artifact }}.sha256
+          if-no-files-found: error
+
+  single-binary-linux-arm64:
+    name: Build dx-isd-linux-aarch64 (native ARM64 runner)
+    # GitHub 托管的原生 ARM64 runner 在公共仓库免费；私有仓库未开通配额时跳过，到公共仓库发布时原生构建
+    if: github.repository_visibility == 'public'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: inference -> target
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - name: Build single binary and run native ARM64 tests
+        run: |
+          export PYO3_PYTHON="python3.12"
+          python3.12 tools/package_single_binary.py --target aarch64-unknown-linux-gnu --name dx-isd-linux-aarch64
+          python3.12 tools/test_single_binary.py --binary dist/dx-isd-linux-aarch64 --mode infer-only --workdir "$PWD/dist/test-work-aarch64"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dx-isd-linux-aarch64
+          path: |
+            dist/dx-isd-linux-aarch64
+            dist/dx-isd-linux-aarch64.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [single-binary, single-binary-linux-arm64]
+    if: startsWith(github.ref, 'refs/tags/v') && (github.repository_visibility == 'public') && (needs.single-binary.result == 'success' && (needs.single-binary-linux-arm64.result == 'success' || needs.single-binary-linux-arm64.result == 'skipped'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+      - name: Collect files & write SHA256SUMS
+        run: |
+          mkdir -p release-files
+          find artifacts -type f \( -name 'dx-isd-*' -o -name 'dx-isd-*.sha256' \) -exec cp {} release-files/ \;
+          cd release-files
+          ls -la
+          sha256sum dx-isd-* | sort -u > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          body: |
+            ### Single-file binaries (no installation required)
+
+            Each binary embeds ONNX Runtime (`libonnxruntime`), CPython 3.12 runtime/stdlib and the Python training package.
+            On first start it unpacks to a local cache directory and runs the inference service.
+
+            | File | Platform |
+            | --- | --- |
+            | `dx-isd-linux-x86_64` | Linux x86_64 (`chmod +x` then run) |
+            | `dx-isd-linux-aarch64` | Linux ARM64 (`chmod +x` then run) |
+            | `dx-isd-macos-arm64` | macOS Apple Silicon (`chmod +x` then run) |
+            | `dx-isd-windows-x86_64.exe` | Windows x86_64 |
+
+            - Default listen address: `0.0.0.0:8080` (override with `INFERENCE_ADDR`).
+            - Clean runtime ships **without preset business intents or models**: `predict` returns `503 MODEL_NOT_READY` until you train a model in-process or import a model package (`POST /v1/agents/{id}/models`).
+            - To enable in-process training on a machine without torch, run `setup_trainer_env.py` from the unpacked runtime (`~/.cache/dx-isd/runtime-*/tools/setup_trainer_env.py`, or from `tools/` in this repository) and restart the binary.
+
+            ### Docker images (published alongside this release)
+
+            - Full image (inference + in-process training, Python 3.12 + CPU PyTorch): `ghcr.io/lincanyitse/dx-isd-runtime:vX.Y.Z`
+            - Lightweight inference-only image: `ghcr.io/lincanyitse/dx-isd-runtime:vX.Y.Z-inference`
+
+            See [README](https://github.com/lincanyitse/dx-isd-runtime) for API and model-package format.
+          files: |
+            release-files/*
+
+  verify-released-assets:
+    name: Verify published release assets in clean runners
+    needs: publish-release
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository_visibility == 'public'
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}

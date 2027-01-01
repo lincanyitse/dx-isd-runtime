@@ -1,0 +1,1497 @@
+openapi: 3.1.0
+info:
+  title: dx-isd 外部管理端参考契约（不由单一程序实现）
+  version: v1
+  description: '本契约描述**外部**数据与模型管理服务（datamanage）面向 Agent / 标注 / 运营人员提供的 HTTP 接口。
+
+
+    **重要边界**：dx-isd 单一程序（Rust 推理 + 可选进程内 Python 训练）**不实现、不部署**本文件中的接口。
+
+    外部管理端与 dx-isd 单一程序的交互契约见 `contracts/single-program.openapi.yaml`：
+
+    - 下发模型：外部管理端调用单一程序的 `POST /v1/agents/{id}/models`（本机目录 / URL / 上传 `.tar.gz`），或 `POST /v1/agents/{id}/models/{version}/activate`
+    切换生效版本。
+
+    - 获取模型：外部管理端调用单一程序的 `GET /v1/agents/{id}/models/{version}/package` 下载 `.tar.gz` 模型包分发到其他节点。
+
+    - 在线推理：Agent 调用单一程序的 `POST /v1/agents/{id}/predict`。
+
+
+    注意：本文件中的部分路径（如 `POST /v1/agents/{id}/samples`、`/training-runs`、`/models`）与单一程序自管理接口同名但语义不同，外部管理端必须部署在**独立的服务地址（base_url）**上，不要与单一程序节点混用同一入口。'
+  license:
+    name: MIT
+tags:
+- name: datamanage
+  description: 外部数据与模型管理服务接口（外部系统实现，dx-isd 单一程序不包含）
+paths:
+  /v1/agents:
+    post:
+      tags:
+      - datamanage
+      summary: 注册 agent
+      operationId: createAgent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAgentRequest'
+      responses:
+        '201':
+          description: 注册成功，返回 agent_id 与凭证
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/agents/{id}:
+    get:
+      tags:
+      - datamanage
+      summary: 查看 agent 信息与当前模型版本
+      operationId: getAgent
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      responses:
+        '200':
+          description: agent 信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/schema:
+    put:
+      tags:
+      - datamanage
+      summary: 声明 / 更新工具、意图、槽位
+      description: schema 有版本；修改 schema 不影响已发布模型，新版本需重新训练验证。
+      operationId: putAgentSchema
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentSchema'
+      responses:
+        '200':
+          description: 保存成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSchema'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/agents/{id}/samples:
+    post:
+      tags:
+      - datamanage
+      summary: 提交示例数据（批量 NDJSON）
+      operationId: dmSubmitAgentSamples
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              type: string
+              description: 每行一个 SampleInput（text、intent 或 intents、slots）
+      responses:
+        '200':
+          description: 接收结果（逐条 accepted / rejected）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SampleSubmitResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    get:
+      tags:
+      - datamanage
+      summary: 查询该 agent 的样本与校验状态
+      operationId: listAgentSamples
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 样本列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SampleList'
+  /v1/agents/{id}/training-runs:
+    post:
+      tags:
+      - datamanage
+      summary: 触发训练（异步）
+      operationId: dmCreateTrainingRun
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrainingRunRequest'
+      responses:
+        '202':
+          description: 已入队
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainingRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    get:
+      tags:
+      - datamanage
+      summary: 查询该 agent 的训练运行
+      operationId: dmListTrainingRuns
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 训练运行列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainingRunList'
+  /v1/agents/{id}/training-runs/{run_id}:
+    get:
+      tags:
+      - datamanage
+      summary: 查询训练状态与指标
+      operationId: getAgentTrainingRun
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/RunId'
+      responses:
+        '200':
+          description: 训练运行
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrainingRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/training-runs/{run_id}/events:
+    post:
+      tags:
+      - datamanage
+      summary: 训练事件回调（训练完成 / 失败）
+      operationId: postTrainingRunEvent
+      parameters:
+      - $ref: '#/components/parameters/RunId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrainingRunEvent'
+      responses:
+        '202':
+          description: 已接收
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/agents/{id}/models:
+    get:
+      tags:
+      - datamanage
+      summary: 该 agent 的模型版本列表
+      operationId: listAgentModels
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/ModelStatus'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 模型版本列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionList'
+  /v1/agents/{id}/models/{version}/activate:
+    post:
+      tags:
+      - datamanage
+      summary: 切换生效模型版本
+      description: candidate → active，原 active → deprecated；管理端调用并同步到单一程序。
+      operationId: dmActivateAgentModel
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/ModelVersion'
+      responses:
+        '200':
+          description: 生效结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersion'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/feedback:
+    post:
+      tags:
+      - datamanage
+      summary: 回传纠正（进入飞轮候选池）
+      operationId: submitAgentFeedback
+      parameters:
+      - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackRequest'
+      responses:
+        '202':
+          description: 已入池
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sample'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/feedback:
+    post:
+      tags:
+      - datamanage
+      summary: 下游业务回传纠正 / 人工改判（通用入口）
+      description: 关联原预测请求，标记为待复核并写入候选池（source=纠正）。
+      operationId: submitFeedback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackRequest'
+      responses:
+        '202':
+          description: 已入池
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sample'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/samples:
+    get:
+      tags:
+      - datamanage
+      summary: 查询候选池（按状态、来源、意图、置信度区间、时间筛选）
+      operationId: listSamples
+      parameters:
+      - $ref: '#/components/parameters/SampleStatus'
+      - $ref: '#/components/parameters/SampleSource'
+      - name: intent
+        in: query
+        schema:
+          type: string
+      - name: min_confidence
+        in: query
+        schema:
+          type: number
+          minimum: 0
+          maximum: 1
+      - name: max_confidence
+        in: query
+        schema:
+          type: number
+          minimum: 0
+          maximum: 1
+      - name: since
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 样本列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SampleList'
+  /v1/samples/{id}:
+    get:
+      tags:
+      - datamanage
+      summary: 样本详情（含状态历史）
+      operationId: getSample
+      parameters:
+      - $ref: '#/components/parameters/SampleId'
+      responses:
+        '200':
+          description: 样本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sample'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/samples/{id}/label:
+    post:
+      tags:
+      - datamanage
+      summary: 写入标注结果（intent 或 uncertain）
+      operationId: labelSample
+      parameters:
+      - $ref: '#/components/parameters/SampleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelRequest'
+      responses:
+        '200':
+          description: 样本更新后
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sample'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/samples/{id}/reject:
+    post:
+      tags:
+      - datamanage
+      summary: 拒绝样本（带原因）
+      operationId: rejectSample
+      parameters:
+      - $ref: '#/components/parameters/SampleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectRequest'
+      responses:
+        '200':
+          description: 样本更新后
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sample'
+  /v1/samples/mark-in-dataset:
+    post:
+      tags:
+      - datamanage
+      summary: 回写 in_dataset 状态（训练侧构建完成后调用）
+      operationId: markSamplesInDataset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkInDatasetRequest'
+      responses:
+        '200':
+          description: 处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarkInDatasetResult'
+  /v1/samples/export:
+    get:
+      tags:
+      - datamanage
+      summary: 导出已核实样本 JSONL 给训练侧
+      operationId: exportSamples
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+          default: verified
+      - name: since
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - name: format
+        in: query
+        schema:
+          type: string
+          enum:
+          - jsonl
+          default: jsonl
+      responses:
+        '200':
+          description: JSONL 样本（每行含 sample_id、text、label、source、created_at）
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+  /v1/datasets:
+    post:
+      tags:
+      - datamanage
+      summary: 登记数据集版本
+      operationId: createDataset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetVersion'
+      responses:
+        '201':
+          description: 已登记
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersion'
+    get:
+      tags:
+      - datamanage
+      summary: 数据集版本列表
+      operationId: listDatasets
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 数据集版本列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersionList'
+  /v1/datasets/{version}:
+    get:
+      tags:
+      - datamanage
+      summary: 数据集版本详情（来源、分布、父版本）
+      operationId: getDataset
+      parameters:
+      - name: version
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 数据集版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetVersion'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/labeling-tasks:
+    post:
+      tags:
+      - datamanage
+      summary: 创建标注任务（按筛选条件或样本 ID 列表）
+      operationId: createLabelingTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelingTaskCreateRequest'
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelingTask'
+    get:
+      tags:
+      - datamanage
+      summary: 任务列表（按状态筛选）
+      operationId: listLabelingTasks
+      parameters:
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - open
+          - submitted
+          - verified
+          - closed
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 标注任务列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelingTaskList'
+  /v1/labeling-tasks/{id}/export:
+    get:
+      tags:
+      - datamanage
+      summary: 导出任务样本 JSONL 给标注平台
+      operationId: exportLabelingTask
+      parameters:
+      - $ref: '#/components/parameters/LabelingTaskId'
+      responses:
+        '200':
+          description: 任务样本 JSONL（含 sample_id、text_masked、pred_intent、confidence、candidates）
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+  /v1/labeling-tasks/{id}/submit:
+    post:
+      tags:
+      - datamanage
+      summary: 接收标注回传（批量 JSONL / 数组）
+      operationId: submitLabelingTask
+      parameters:
+      - $ref: '#/components/parameters/LabelingTaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelingSubmitRequest'
+      responses:
+        '200':
+          description: 标注任务
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelingTask'
+  /v1/labeling-tasks/{id}/verify:
+    post:
+      tags:
+      - datamanage
+      summary: 质检确认（抽检通过部分 → verified）
+      operationId: verifyLabelingTask
+      parameters:
+      - $ref: '#/components/parameters/LabelingTaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LabelingVerifyRequest'
+      responses:
+        '200':
+          description: 标注任务
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabelingTask'
+  /v1/models:
+    post:
+      tags:
+      - datamanage
+      summary: 登记模型版本（candidate）
+      description: 训练完成 / 回调后登记；字段含 agent_id、version、dataset_version、metrics、artifact_path。
+      operationId: createModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelVersion'
+      responses:
+        '201':
+          description: 已登记
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersion'
+    get:
+      tags:
+      - datamanage
+      summary: 模型版本列表（按 agent / 状态 / 时间筛选）
+      operationId: dmListModels
+      parameters:
+      - name: agent_id
+        in: query
+        schema:
+          type: string
+      - $ref: '#/components/parameters/ModelStatus'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 模型版本列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersionList'
+  /v1/models/{version}:
+    get:
+      tags:
+      - datamanage
+      summary: 版本详情（指标、数据版本、schema 版本、状态）
+      operationId: getModel
+      parameters:
+      - $ref: '#/components/parameters/ModelVersion'
+      responses:
+        '200':
+          description: 模型版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersion'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/models/{version}/archive:
+    post:
+      tags:
+      - datamanage
+      summary: 归档版本（退役，保留可追溯）
+      operationId: archiveModel
+      parameters:
+      - $ref: '#/components/parameters/ModelVersion'
+      responses:
+        '200':
+          description: 模型版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelVersion'
+  /v1/models/{version}/diff/{other}:
+    get:
+      tags:
+      - datamanage
+      summary: 两版本对比（指标 / 数据版本 / schema）
+      operationId: diffModels
+      parameters:
+      - $ref: '#/components/parameters/ModelVersion'
+      - name: other
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 对比结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelDiff'
+  /v1/releases:
+    post:
+      tags:
+      - datamanage
+      summary: 创建发布记录（灰度放量）
+      description: 对应《数据飞轮设计》早期写法 POST /v1/models/{id}/release。
+      operationId: createRelease
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseCreateRequest'
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseRecord'
+    get:
+      tags:
+      - datamanage
+      summary: 发布记录列表
+      operationId: listReleases
+      parameters:
+      - name: agent_id
+        in: query
+        schema:
+          type: string
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 发布记录列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseList'
+  /v1/releases/{id}/status:
+    post:
+      tags:
+      - datamanage
+      summary: 更新发布状态（canary / full / rolled_back）
+      operationId: updateReleaseStatus
+      parameters:
+      - $ref: '#/components/parameters/ReleaseId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseStatusRequest'
+      responses:
+        '200':
+          description: 发布记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseRecord'
+  /v1/releases/{id}/rollback:
+    post:
+      tags:
+      - datamanage
+      summary: 回滚到 previous_version
+      description: 对应《数据飞轮设计》早期写法 POST /v1/models/{id}/rollback。
+      operationId: rollbackRelease
+      parameters:
+      - $ref: '#/components/parameters/ReleaseId'
+      responses:
+        '200':
+          description: 发布记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseRecord'
+components:
+  parameters:
+    AgentId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+      description: agent ID
+    RunId:
+      name: run_id
+      in: path
+      required: true
+      schema:
+        type: string
+    SampleId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    LabelingTaskId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    ModelVersion:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: string
+    ReleaseId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+    SampleStatus:
+      name: status
+      in: query
+      schema:
+        $ref: '#/components/schemas/SampleStatus'
+    SampleSource:
+      name: source
+      in: query
+      schema:
+        $ref: '#/components/schemas/SampleSource'
+    ModelStatus:
+      name: status
+      in: query
+      schema:
+        $ref: '#/components/schemas/ModelStatus'
+  responses:
+    BadRequest:
+      description: 参数错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          description: UPPER_SNAKE 错误码，如 INVALID_ARGUMENT / NOT_FOUND / MODEL_NOT_READY
+        message:
+          type: string
+        request_id:
+          type: string
+    CreateAgentRequest:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    Agent:
+      type: object
+      required:
+      - agent_id
+      - name
+      - created_at
+      properties:
+        agent_id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        api_key:
+          type: string
+          description: 仅注册时返回
+        active_model_version:
+          type: string
+          nullable: true
+        schema_version:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    AgentSchema:
+      type: object
+      required:
+      - schema_version
+      - tools
+      - intents
+      properties:
+        schema_version:
+          type: string
+        tools:
+          type: array
+          items:
+            type: object
+            required:
+            - name
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+        intents:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              tool:
+                type: string
+                nullable: true
+        slots:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              type:
+                type: string
+        multi_intent:
+          type: boolean
+          default: false
+        multi_segment:
+          type: boolean
+          default: false
+    SampleSubmitResult:
+      type: object
+      required:
+      - accepted
+      - rejected
+      properties:
+        accepted:
+          type: integer
+        rejected:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              index:
+                type: integer
+              reason:
+                type: string
+    SampleStatus:
+      type: string
+      enum:
+      - new
+      - deduped
+      - assigned
+      - labeled
+      - verified
+      - in_dataset
+      - rejected
+    SampleSource:
+      type: string
+      enum:
+      - low_confidence
+      - user_correction
+      - agent_relabel
+      - human_override
+      - random_sample
+    Sample:
+      type: object
+      required:
+      - id
+      - text_masked
+      - status
+      - created_at
+      properties:
+        id:
+          type: string
+        text_hash:
+          type: string
+        text_masked:
+          type: string
+        pred_intent:
+          type: string
+        confidence:
+          type: number
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/Candidate'
+        decision:
+          $ref: '#/components/schemas/Decision'
+        model_version:
+          type: string
+        source:
+          $ref: '#/components/schemas/SampleSource'
+        status:
+          $ref: '#/components/schemas/SampleStatus'
+        label:
+          type: string
+          nullable: true
+        labeler:
+          type: string
+          nullable: true
+        request_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    SampleList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Sample'
+        next_cursor:
+          type: string
+          nullable: true
+    LabelRequest:
+      type: object
+      required:
+      - label
+      properties:
+        label:
+          type: string
+          description: 意图 ID 或 uncertain
+        labeler:
+          type: string
+    RejectRequest:
+      type: object
+      required:
+      - reason
+      properties:
+        reason:
+          type: string
+    MarkInDatasetRequest:
+      type: object
+      required:
+      - sample_ids
+      - dataset_version
+      properties:
+        sample_ids:
+          type: array
+          items:
+            type: string
+        dataset_version:
+          type: string
+    MarkInDatasetResult:
+      type: object
+      properties:
+        updated:
+          type: integer
+    FeedbackRequest:
+      type: object
+      required:
+      - request_id
+      - correct_intent
+      - source
+      properties:
+        request_id:
+          type: string
+        correct_intent:
+          type: string
+        correct_slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/Slot'
+        source:
+          type: string
+          enum:
+          - user_correction
+          - agent_relabel
+          - human_override
+          - tool_failure
+        note:
+          type: string
+    TrainingRunRequest:
+      type: object
+      properties:
+        schema_version:
+          type: string
+        dataset:
+          type: string
+          default: auto
+          description: auto 或数据集版本
+        notes:
+          type: string
+    TrainingRun:
+      type: object
+      required:
+      - run_id
+      - agent_id
+      - status
+      - created_at
+      properties:
+        run_id:
+          type: string
+        agent_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/TrainingRunStatus'
+        model_version:
+          type: string
+          nullable: true
+        metrics:
+          $ref: '#/components/schemas/Metrics'
+          nullable: true
+        readiness_warnings:
+          type: array
+          items:
+            type: string
+        notes:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TrainingRunList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrainingRun'
+        next_cursor:
+          type: string
+          nullable: true
+    TrainingRunEvent:
+      type: object
+      required:
+      - event
+      - run_id
+      properties:
+        event:
+          type: string
+          enum:
+          - completed
+          - failed
+        run_id:
+          type: string
+        model_version:
+          type: string
+        metrics:
+          $ref: '#/components/schemas/Metrics'
+        error:
+          type: string
+    Metrics:
+      type: object
+      properties:
+        macro_f1:
+          type: number
+        micro_f1:
+          type: number
+        accuracy:
+          type: number
+        top3_accuracy:
+          type: number
+        slot_f1:
+          type: number
+        joint_accuracy:
+          type: number
+        ece:
+          type: number
+    ModelStatus:
+      type: string
+      enum:
+      - candidate
+      - active
+      - deprecated
+      - archived
+    ModelVersion:
+      type: object
+      required:
+      - agent_id
+      - version
+      - status
+      - created_at
+      properties:
+        agent_id:
+          type: string
+        version:
+          type: string
+        schema_version:
+          type: string
+        dataset_version:
+          type: string
+        metrics:
+          $ref: '#/components/schemas/Metrics'
+        artifact_path:
+          type: string
+        source_run_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ModelStatus'
+        notes:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ModelVersionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelVersion'
+        next_cursor:
+          type: string
+          nullable: true
+    ModelDiff:
+      type: object
+      properties:
+        a:
+          type: string
+        b:
+          type: string
+        metrics:
+          type: object
+          additionalProperties:
+            type: number
+        dataset_version:
+          type: string
+        schema_version:
+          type: string
+    ReleaseCreateRequest:
+      type: object
+      required:
+      - agent_id
+      - model_version
+      properties:
+        agent_id:
+          type: string
+        model_version:
+          type: string
+        canary_steps:
+          type: array
+          items:
+            type: integer
+          default:
+          - 5
+          - 20
+          - 50
+          - 100
+    ReleaseRecord:
+      type: object
+      required:
+      - release_id
+      - agent_id
+      - model_version
+      - status
+      - created_at
+      properties:
+        release_id:
+          type: string
+        agent_id:
+          type: string
+        model_version:
+          type: string
+        previous_version:
+          type: string
+          nullable: true
+        canary_steps:
+          type: array
+          items:
+            type: integer
+        status:
+          $ref: '#/components/schemas/ReleaseStatus'
+        operator:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ReleaseStatusRequest:
+      type: object
+      required:
+      - status
+      properties:
+        status:
+          $ref: '#/components/schemas/ReleaseStatus'
+    ReleaseList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleaseRecord'
+        next_cursor:
+          type: string
+          nullable: true
+    DatasetVersion:
+      type: object
+      required:
+      - version
+      - built_at
+      properties:
+        version:
+          type: string
+        built_at:
+          type: string
+          format: date-time
+        sizes:
+          type: object
+          properties:
+            train:
+              type: integer
+            dev:
+              type: integer
+            test:
+              type: integer
+        label_distribution:
+          type: object
+          additionalProperties:
+            type: integer
+        parent_version:
+          type: string
+          nullable: true
+        source_sample_ids:
+          type: array
+          items:
+            type: string
+        manifest_path:
+          type: string
+    DatasetVersionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetVersion'
+        next_cursor:
+          type: string
+          nullable: true
+    LabelingTaskCreateRequest:
+      type: object
+      properties:
+        batch:
+          type: string
+        sample_ids:
+          type: array
+          items:
+            type: string
+        assignee:
+          type: string
+        due_at:
+          type: string
+          format: date-time
+        filter:
+          type: object
+          description: 未给 sample_ids 时按筛选条件取样本
+          additionalProperties: true
+    LabelingTask:
+      type: object
+      required:
+      - task_id
+      - status
+      - created_at
+      properties:
+        task_id:
+          type: string
+        batch:
+          type: string
+        sample_ids:
+          type: array
+          items:
+            type: string
+        assignee:
+          type: string
+        status:
+          type: string
+          enum:
+          - open
+          - submitted
+          - verified
+          - closed
+        created_at:
+          type: string
+          format: date-time
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+    LabelingTaskList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LabelingTask'
+        next_cursor:
+          type: string
+          nullable: true
+    LabelingSubmitRequest:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - sample_id
+            - label
+            properties:
+              sample_id:
+                type: string
+              label:
+                type: string
+              labeler:
+                type: string
+              labeled_at:
+                type: string
+                format: date-time
+    LabelingVerifyRequest:
+      type: object
+      properties:
+        sample_ids:
+          type: array
+          items:
+            type: string
+        rejected_sample_ids:
+          type: array
+          items:
+            type: string
+    Candidate:
+      type: object
+      required:
+      - intent
+      - score
+      properties:
+        intent:
+          type: string
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+    Slot:
+      type: object
+      required:
+      - slot
+      - text
+      - start
+      - end
+      properties:
+        slot:
+          type: string
+        text:
+          type: string
+        start:
+          type: integer
+          minimum: 0
+        end:
+          type: integer
+          minimum: 0
+    Decision:
+      type: string
+      enum:
+      - accept
+      - clarify
+      - fallback
+      description: accept=高置信接受；clarify=歧义需澄清；fallback=兜底/未知
+    TrainingRunStatus:
+      type: string
+      enum:
+      - queued
+      - building
+      - training
+      - evaluating
+      - succeeded
+      - failed
+    ReleaseStatus:
+      type: string
+      enum:
+      - shadow
+      - canary
+      - full
+      - rolled_back

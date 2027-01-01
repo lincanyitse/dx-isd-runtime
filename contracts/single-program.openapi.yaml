@@ -1,0 +1,617 @@
+openapi: 3.1.0
+info:
+  title: dx-isd 单一程序接口契约
+  version: v1
+  description: |
+    dx-isd（Intent Slot Detector）**单一程序**对外暴露的 HTTP 接口唯一事实来源。
+    本程序定位：**部署与运行管理**（在线推理、模型导入/切换/下载、阈值热更新，以及可选的进程内训练自管理）。
+    样本库治理、标注任务、数据集版本与发布审批等数据管理能力属于**外部管理端**，见 `datamanage.openapi.yaml`（本程序不实现）。
+  license:
+    name: MIT
+
+servers:
+  - url: http://127.0.0.1:8080
+
+tags:
+  - name: single-program
+    description: dx-isd 单一程序实现的接口
+
+paths:
+  /healthz:
+    get:
+      tags: [single-program]
+      summary: 健康检查
+      operationId: healthz
+      responses:
+        "200":
+          description: 服务健康
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /metrics:
+    get:
+      tags: [single-program]
+      summary: Prometheus 指标
+      operationId: metrics
+      responses:
+        "200":
+          description: Prometheus 文本格式指标
+          content:
+            text/plain:
+              schema:
+                type: string
+  /v1/agents/{id}/predict:
+    post:
+      tags: [single-program]
+      summary: 意图识别（意图 + 置信度 + 槽位 + 工具 + 决策）
+      description: 若未在 predict 时导入任何模型且未通过训练激活模型，predict 将返回 503 MODEL_NOT_READY。空或纯空白字符串同样返回 400 INVALID_ARGUMENT。
+      operationId: predict
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PredictRequest"
+      responses:
+        "200":
+          description: 预测成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PredictResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          $ref: "#/components/responses/ModelNotReady"
+  /v1/config:
+    post:
+      tags: [single-program]
+      summary: 热更新推理决策阈值
+      operationId: updateConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ThresholdUpdateRequest"
+      responses:
+        "200":
+          description: 当前生效的阈值
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Thresholds"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /v1/agents/{id}/labels:
+    put:
+      tags: [single-program]
+      summary: 设置该 agent 的本地标签表（未在 training-runs 请求中传 labels 时自动使用）
+      operationId: putLabels
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [labels]
+              properties:
+                labels:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+      responses:
+        "200":
+          description: 标签表已写入
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, labels]
+                properties:
+                  agent_id: { type: string }
+                  labels:
+                    type: array
+                    items: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /v1/agents/{id}/slots:
+    get:
+      tags: [single-program]
+      summary: 查询该 agent 的槽位抽取规则
+      operationId: getSlots
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: 当前槽位规则
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, slots]
+                properties:
+                  agent_id: { type: string }
+                  slots:
+                    type: array
+                    items: { $ref: "#/components/schemas/SlotRule" }
+    put:
+      tags: [single-program]
+      summary: 设置该 agent 的槽位抽取规则（不配置则 predict 返回空 slots）
+      description: 规则写入本地 `slots.json`；模型包自带 `slots.json` 会在模型激活时加载为该 agent 的规则。
+      operationId: putSlots
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slots]
+              properties:
+                slots:
+                  type: array
+                  items: { $ref: "#/components/schemas/SlotRule" }
+      responses:
+        "200":
+          description: 保存后的槽位规则
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, slots]
+                properties:
+                  agent_id: { type: string }
+                  slots:
+                    type: array
+                    items: { $ref: "#/components/schemas/SlotRule" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /v1/agents/{id}/samples:
+    post:
+      tags: [single-program]
+      summary: 追加训练样本到本地样本文件（JSON）
+      description: 追加写入 `<data_root>/agents/<id>/samples.jsonl`，供后续不带 samples 字段的本地训练使用。
+      operationId: addSamples
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [samples]
+              properties:
+                samples:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: "#/components/schemas/SampleInput"
+      responses:
+        "200":
+          description: 写入结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, path]
+                properties:
+                  accepted: { type: integer }
+                  path: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /v1/agents/{id}/training-runs:
+    post:
+      tags: [single-program]
+      summary: 触发进程内训练（异步入队，完成后自动热加载生效）
+      description: |
+        通过 pyo3 在本进程内调用 Python 训练并导出 ONNX，训练成功后自动激活该 agent 的新模型。
+        未配置 `INFERENCE_TRAINING_SRC`（或未找到 Python 训练依赖环境）时返回 `503 TRAINER_UNAVAILABLE`。
+      operationId: submitTrainingRun
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TrainingRunRequest"
+      responses:
+        "202":
+          description: 训练任务已入队
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrainingRun"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          $ref: "#/components/responses/TrainerUnavailable"
+    get:
+      tags: [single-program]
+      summary: 查询该 agent 的训练运行列表
+      operationId: listTrainingRuns
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: 训练运行列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TrainingRun"
+  /v1/training-runs/{run_id}:
+    get:
+      tags: [single-program]
+      summary: 查询训练任务状态与指标
+      operationId: getTrainingRun
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 训练运行详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrainingRun"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/TrainerUnavailable"
+  /v1/agents/{id}/models:
+    get:
+      tags: [single-program]
+      summary: 列出该 agent 已登记的模型版本
+      operationId: listModels
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: 模型版本记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelListResponse"
+    post:
+      tags: [single-program]
+      summary: 导入模型（本机目录 / URL 拉取模型包 / 上传 .tar.gz 模型包）
+      description: |
+        支持三种方式（本镜像/二进制不内置业务意图标签或规则模型，必须先训练或导入模型才能调用 predict）：
+        1. `application/json` + `model_dir`：导入本机已存在的导出目录（需含 `model.onnx`、`tokenizer.json`、`labels.json`），必须同时提供 `version`；
+        2. `application/json` + `url`（可选 `sha256`、`version`、`activate`）：程序后台下载 `.tar.gz` 模型包并解压导入，`version` 缺省取包内 `manifest.json.version`；
+        3. `application/gzip`（请求体为原始 `.tar.gz` 字节，query 参数 `version?`、`activate?`、`sha256?`）：直接上传模型包导入。
+        `activate` 默认 `true`（导入并热切换为当前生效版本）；`activate=false` 时仅登记到本地目录并返回 201，不切换当前生效模型，之后可调用 activate 接口切换。
+      operationId: importModel
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+        - name: version
+          in: query
+          required: false
+          schema: { type: string }
+          description: 模型版本名（上传 tar.gz 时可用；缺省取 manifest.json.version）
+        - name: activate
+          in: query
+          required: false
+          schema: { type: boolean, default: true }
+        - name: sha256
+          in: query
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportModelRequest"
+          application/gzip:
+            schema:
+              type: string
+              format: binary
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: 已导入并激活（activate=true）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportModelResponse"
+        "201":
+          description: 已导入未激活（activate=false）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportModelResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /v1/agents/{id}/models/{version}/activate:
+    post:
+      tags: [single-program]
+      summary: 手动激活/回滚到指定模型版本（热切换）
+      operationId: activateModel
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+        - name: version
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 已切换生效版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, version, status]
+                properties:
+                  agent_id: { type: string }
+                  version: { type: string }
+                  status: { $ref: "#/components/schemas/ModelStatus" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/agents/{id}/models/{version}/package:
+    get:
+      tags: [single-program]
+      summary: 下载模型包（.tar.gz）
+      description: 将该版本模型目录打包为 tar.gz 流式返回，供外部管理端或其他节点导入。
+      operationId: downloadModelPackage
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+        - name: version
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 模型包文件流（根目录含 model.onnx 等文件）
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  parameters:
+    AgentId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" }
+  responses:
+    BadRequest:
+      description: 参数错误
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ModelNotReady:
+      description: 无可用模型
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    TrainerUnavailable:
+      description: 进程内训练器未启用
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, model_version]
+      properties:
+        status: { type: string, enum: [ok] }
+        model_version: { type: string }
+    ErrorResponse:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        request_id: { type: string }
+    Decision:
+      type: string
+      enum: [accept, clarify, fallback]
+    Slot:
+      type: object
+      required: [slot, text, start, end]
+      properties:
+        slot: { type: string }
+        text: { type: string }
+        start: { type: integer }
+        end: { type: integer }
+    Candidate:
+      type: object
+      required: [intent, score]
+      properties:
+        intent: { type: string }
+        score: { type: number }
+    IntentResult:
+      type: object
+      required: [intent, confidence]
+      properties:
+        intent: { type: string }
+        confidence: { type: number }
+        tool: { type: [string, "null"] }
+    SegmentResult:
+      type: object
+      required: [text, start, end, intent, confidence, slots, decision]
+      properties:
+        text: { type: string }
+        start: { type: integer }
+        end: { type: integer }
+        intent: { type: string }
+        confidence: { type: number }
+        slots:
+          type: array
+          items: { $ref: "#/components/schemas/Slot" }
+        decision: { $ref: "#/components/schemas/Decision" }
+    SlotRule:
+      type: object
+      required: [name, pattern]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 槽位名称（如 city、phone）
+        pattern:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: 内置类型名（phone、url、order_id、amount）或 Rust regex 正则表达式
+    PredictRequest:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1 }
+        top_k: { type: integer, minimum: 1, maximum: 10 }
+        multi_intent: { type: boolean, default: false }
+        multi_segment: { type: boolean, default: false }
+    PredictResponse:
+      type: object
+      required: [intent, confidence, candidates, slots, decision, model_version, request_id]
+      properties:
+        intent: { type: string }
+        confidence: { type: number }
+        candidates:
+          type: array
+          items: { $ref: "#/components/schemas/Candidate" }
+        intents:
+          type: array
+          items: { $ref: "#/components/schemas/IntentResult" }
+        segments:
+          type: array
+          items: { $ref: "#/components/schemas/SegmentResult" }
+        slots:
+          type: array
+          items: { $ref: "#/components/schemas/Slot" }
+        decision: { $ref: "#/components/schemas/Decision" }
+        tool: { type: [string, "null"] }
+        model_version: { type: string }
+        request_id: { type: string }
+    Thresholds:
+      type: object
+      required: [accept_threshold, margin_threshold]
+      properties:
+        accept_threshold: { type: number, minimum: 0, maximum: 1 }
+        margin_threshold: { type: number, minimum: 0, maximum: 1 }
+    ThresholdUpdateRequest:
+      type: object
+      properties:
+        accept_threshold: { type: number, minimum: 0, maximum: 1 }
+        margin_threshold: { type: number, minimum: 0, maximum: 1 }
+    SampleInput:
+      type: object
+      required: [text, label]
+      properties:
+        text: { type: string, minLength: 1 }
+        label: { type: string }
+    TrainingRunStatus:
+      type: string
+      enum: [queued, running, succeeded, failed]
+    TrainingRun:
+      type: object
+      required: [run_id, agent_id, status, created_at, updated_at]
+      properties:
+        run_id: { type: string }
+        agent_id: { type: string }
+        status: { $ref: "#/components/schemas/TrainingRunStatus" }
+        model_version: { type: [string, "null"] }
+        metrics: { type: [object, "null"] }
+        error: { type: [string, "null"] }
+        created_at: { type: string }
+        updated_at: { type: string }
+    TrainingRunRequest:
+      type: object
+      properties:
+        notes: { type: string }
+        samples:
+          type: array
+          items: { $ref: "#/components/schemas/SampleInput" }
+          description: 提供则直接用该批样本训练；缺省使用本地已提交的 samples.jsonl
+        labels:
+          type: array
+          items: { type: string }
+          description: 标签顺序即类别下标；缺省从样本 label 去重推断
+        epochs: { type: integer, minimum: 1, default: 2 }
+        batch_size: { type: integer, minimum: 1, default: 16 }
+        base_model: { type: string, default: bert-base-chinese }
+        tool_map:
+          type: object
+          additionalProperties: { type: string }
+          description: 可选 intent → 工具名映射，训练导出时写入模型目录 tool_map.json
+    ModelStatus:
+      type: string
+      enum: [active, deprecated]
+      description: active=当前生效；deprecated=已导入但未生效（或已被新版本取代）
+    ModelRecord:
+      type: object
+      required: [agent_id, version, model_dir, status, metrics, created_at]
+      properties:
+        agent_id: { type: string }
+        version: { type: string }
+        model_dir: { type: string }
+        status: { $ref: "#/components/schemas/ModelStatus" }
+        metrics: { type: object }
+        created_at: { type: string }
+    ModelListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ModelRecord" }
+        active_model_version: { type: [string, "null"] }
+    ImportModelRequest:
+      type: object
+      description: model_dir 与 url 二选一（model_dir 必须带 version；url 缺省取包内 manifest.version）
+      properties:
+        model_dir: { type: string }
+        url: { type: string }
+        version: { type: string }
+        sha256: { type: string }
+        activate: { type: boolean, default: true }
+    ImportModelResponse:
+      type: object
+      required: [agent_id, version, model_dir, status]
+      properties:
+        agent_id: { type: string }
+        version: { type: string }
+        model_dir: { type: string }
+        status: { $ref: "#/components/schemas/ModelStatus" }
+        metrics: { type: object }

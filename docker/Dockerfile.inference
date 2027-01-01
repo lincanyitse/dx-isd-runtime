@@ -1,0 +1,38 @@
+# dx-isd 轻量推理镜像：仅 Rust 推理二进制 + onnxruntime（不预装 torch，进程内训练接口返回 503）
+# 若需要训练模型，可通过 POST /v1/agents/{id}/models 导入外部模型包。
+
+FROM ubuntu:22.04
+
+ARG TARGETARCH=amd64
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# 仅提供 libpython3.12 共享库以满足 Rust 二进制的动态链接依赖（不安装任何训练包）
+COPY --from=ghcr.io/astral-sh/uv:0.8.11 /uv /usr/local/bin/uv
+RUN uv python install 3.12 --install-dir /opt/python \
+    && PY_DIR="$(ls -d /opt/python/cpython-3.12* | head -n1)" \
+    && ln -s "$PY_DIR" /opt/pyhome
+
+WORKDIR /app
+COPY dist/inference-linux-${TARGETARCH} /app/bin/intent-inference
+COPY inference/lib/libonnxruntime.so /app/lib/libonnxruntime.so
+
+RUN chmod +x /app/bin/intent-inference
+
+ENV PYTHONHOME=/opt/pyhome \
+    LD_LIBRARY_PATH=/opt/pyhome/lib:/app/lib \
+    INFERENCE_ORT_DYLIB=/app/lib/libonnxruntime.so \
+    INFERENCE_ADDR=0.0.0.0:8091 \
+    INFERENCE_DATA_ROOT=/data \
+    INFERENCE_HF_HOME=/data/hf-cache \
+    INFERENCE_MAX_BODY_BYTES=16777216
+
+VOLUME ["/data"]
+EXPOSE 8091
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8091 && printf 'GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | grep -q '\"status\":\"ok\"'"]
+
+ENTRYPOINT ["/app/bin/intent-inference"]

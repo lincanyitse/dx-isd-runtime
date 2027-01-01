@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+training/.cache/
+venv/
+*.egg-info/
+.pytest_cache/
+pytest-of-*/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# 数据与模型产物（不入库，使用制品库 / 对象存储）
+training/data/processed/
+training/data/versions/
+training/data/raw/
+training/experiments/
+training/exports/
+*.onnx
+*.pt
+*.bin
+*.pkl
+
+# Rust
+inference/lib/python3.dll
+inference/target/pyhome/
+**/python312.dll
+target/
+**/target/
+inference/lib/*.dll
+inference/lib/*.so
+inference/lib/*.so.*
+inference/lib/*.dylib
+
+# 日志与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

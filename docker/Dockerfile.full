@@ -1,0 +1,55 @@
+# dx-isd 完整镜像：Rust 推理 + Python 3.12 + CPU torch（支持进程内训练与模型导入）
+# 构建上下文需包含：
+#   dist/inference-linux-<arch>（核心二进制）、dist/libonnxruntime.so、training/ 目录
+
+FROM ubuntu:22.04
+
+ARG TARGETARCH=amd64
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:0.8.11 /uv /usr/local/bin/uv
+
+# 安装独立 Python 3.12 到固定目录 /opt/python（软链为 /opt/pyhome 便于 PYTHONHOME 固定）
+RUN uv python install 3.12 --install-dir /opt/python \
+    && PY_DIR="$(ls -d /opt/python/cpython-3.12* | head -n1)" \
+    && ln -s "$PY_DIR" /opt/pyhome \
+    && uv venv --python /opt/pyhome/bin/python3.12 /opt/venv
+
+ENV UV_PYTHON=/opt/venv/bin/python
+COPY training/requirements.txt /tmp/requirements.txt
+# PyTorch 官方 whl/cpu 仅提供 x86_64 wheel；linux/arm64 从 PyPI 主索引获取 manylinux aarch64 wheel
+RUN if [ "${TARGETARCH}" = "amd64" ]; then \
+        uv pip install --python /opt/venv/bin/python --index-url https://download.pytorch.org/whl/cpu "torch>=2.4"; \
+    else \
+        uv pip install --python /opt/venv/bin/python "torch>=2.4"; \
+    fi \
+    && uv pip install --python /opt/venv/bin/python -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
+
+WORKDIR /app
+COPY dist/inference-linux-${TARGETARCH} /app/bin/intent-inference
+COPY inference/lib/libonnxruntime.so /app/lib/libonnxruntime.so
+COPY training/src/intent_training /app/src/intent_training
+
+RUN chmod +x /app/bin/intent-inference
+
+ENV PYTHONHOME=/opt/pyhome \
+    LD_LIBRARY_PATH=/opt/pyhome/lib:/app/lib \
+    INFERENCE_ORT_DYLIB=/app/lib/libonnxruntime.so \
+    INFERENCE_ADDR=0.0.0.0:8091 \
+    INFERENCE_DATA_ROOT=/data \
+    INFERENCE_TRAINING_SRC=/app/src \
+    INFERENCE_PYTHON_SITE=/opt/venv/lib/python3.12/site-packages \
+    INFERENCE_HF_HOME=/data/hf-cache \
+    INFERENCE_MAX_BODY_BYTES=16777216
+
+VOLUME ["/data"]
+EXPOSE 8091
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+    CMD /opt/venv/bin/python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8091/healthz',timeout=3)" || exit 1
+
+ENTRYPOINT ["/app/bin/intent-inference"]

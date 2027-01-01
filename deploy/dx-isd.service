@@ -1,0 +1,25 @@
+[Unit]
+Description=dx-isd Intent & Slot Detector (single-process: Rust inference + embedded Python training)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dx-isd
+Group=dx-isd
+WorkingDirectory=/opt/dx-isd
+Environment=PYTHONHOME=/opt/dx-isd/python
+Environment=LD_LIBRARY_PATH=/opt/dx-isd/python/lib:/opt/dx-isd/bin/lib:/opt/dx-isd/lib
+Environment=INFERENCE_ADDR=0.0.0.0:8091
+Environment=INFERENCE_DATA_ROOT=/opt/dx-isd/data
+Environment=INFERENCE_TRAINING_SRC=/opt/dx-isd/src
+Environment=INFERENCE_PYTHON_SITE=/opt/dx-isd/venv/lib/python3.12/site-packages
+Environment=INFERENCE_HF_HOME=/opt/dx-isd/hf-cache
+Environment=INFERENCE_INTRA_THREADS=4
+ExecStart=/opt/dx-isd/bin/intent-inference
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

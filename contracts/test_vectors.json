@@ -1,0 +1,31 @@
+{
+  "version": "v1",
+  "description": "dx-isd 推理契约的最小测试向量：输入文本 → 期望的 intent / decision / 错误。",
+  "cases": [
+    {
+      "name": "weather_accept",
+      "request": { "text": "明天北京会下雨吗", "top_k": 3 },
+      "expect": { "http_status": 200, "intent_in": ["weather.query"], "decision": "accept" }
+    },
+    {
+      "name": "time_accept",
+      "request": { "text": "今天农历是几号", "top_k": 3 },
+      "expect": { "http_status": 200, "intent_in": ["time.query"], "decision": "accept" }
+    },
+    {
+      "name": "exit_accept",
+      "request": { "text": "不聊了，退出对话吧", "top_k": 3 },
+      "expect": { "http_status": 200, "intent_in": ["chat.exit"], "decision": "accept" }
+    },
+    {
+      "name": "unknown_low_confidence",
+      "request": { "text": "帮我写一篇关于人工智能的论文", "top_k": 3 },
+      "expect": { "http_status": 200, "decision": "fallback" }
+    },
+    {
+      "name": "empty_text_is_invalid",
+      "request": { "text": "   ", "top_k": 3 },
+      "expect": { "http_status": 400, "error_code": "INVALID_ARGUMENT" }
+    }
+  ]
+}

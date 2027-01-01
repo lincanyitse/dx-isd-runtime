@@ -1,0 +1,11 @@
+{
+  "version": "v0.2",
+  "intents": [
+    {"id": "weather.query", "name": "查询天气", "description": "用户想查询某地/某时段的天气情况", "priority": "P0"},
+    {"id": "time.query", "name": "查询时间", "description": "用户想查询当前时间、日期、农历、黄历、节气等", "priority": "P0"},
+    {"id": "chat.exit", "name": "退出对话", "description": "用户想结束对话、退出助手、关闭会话", "priority": "P0"},
+    {"id": "fallback.chitchat", "name": "对话聊天（兜底）", "description": "寒暄闲聊、无明确任务的对话，走兜底处理", "priority": "P0"},
+    {"id": "fallback.complex", "name": "复杂意图（兜底）", "description": "一句话多个诉求、需要多步推理或信息不足，走兜底处理", "priority": "P0"},
+    {"id": "fallback.unknown", "name": "未知意图", "description": "无法归入以上任何意图的请求（兜底类）", "priority": "P0"}
+  ]
+}

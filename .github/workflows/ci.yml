@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python lint, unit tests & public-readiness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install lightweight test deps
+        run: pip install "pyyaml>=6.0" "pytest>=8.0" "ruff>=0.6"
+      - name: Ruff check & format
+        run: |
+          ruff check training/src training/scripts training/tests deploy/verify_contract.py tools
+          ruff format --check training/src training/scripts training/tests deploy/verify_contract.py tools
+      - name: Pytest (pure logic)
+        run: python -m pytest training/tests -q
+      - name: Script smoke checks
+        run: |
+          python training/scripts/make_sample_data.py --help
+          python training/scripts/validate_data.py --help
+          python training/scripts/build_dataset.py --help
+          python tools/setup_trainer_env.py --help
+          python tools/package_single_binary.py --help
+      - name: Public readiness privacy scan
+        run: python tools/check_public_readiness.py
+
+  contract:
+    name: OpenAPI contract verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install PyYAML
+        run: pip install "pyyaml>=6.0"
+      - name: Verify OpenAPI & vectors
+        run: python deploy/verify_contract.py contracts
+
+  rust:
+    name: Rust fmt, clippy & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: inference -> target
+      - name: cargo fmt
+        working-directory: inference
+        run: cargo fmt --check
+      - name: cargo clippy (default features)
+        working-directory: inference
+        env:
+          PYO3_PYTHON: python3.12
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo clippy (bundled-runtime feature)
+        working-directory: inference
+        env:
+          PYO3_PYTHON: python3.12
+          DX_ISD_BUNDLE_TAR: /etc/hosts
+        run: cargo clippy --all-targets --features bundled-runtime -- -D warnings
+      - name: cargo test
+        working-directory: inference
+        run: |
+          PY_LIB="$(python3.12 -c 'import sys, pathlib; print(pathlib.Path(sys.base_prefix) / "lib")')"
+          PYO3_PYTHON=python3.12 LD_LIBRARY_PATH="$PY_LIB:${LD_LIBRARY_PATH:-}" cargo test -- --test-threads=1

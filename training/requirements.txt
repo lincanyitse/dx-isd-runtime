@@ -1,0 +1,13 @@
+# dx-isd training 运行依赖（与 pyproject.toml [project].dependencies 保持一致）
+# 安装：pip install -r requirements.txt
+torch>=2.4
+transformers>=4.45
+scikit-learn>=1.5
+numpy>=1.26
+pyyaml>=6.0
+# ONNX 导出（export_model.py --onnx）
+onnx>=1.16
+onnxscript>=0.1
+# Trainer 依赖
+datasets>=2.20
+accelerate>=1.1
