@@ -26,11 +26,12 @@ async fn main() {
         }
     };
 
-    let registry = Arc::new(ModelRegistry::new(
+    let registry = Arc::new(ModelRegistry::with_cache_capacity(
         &cfg.data_root,
         &cfg.ort_dylib,
         cfg.tokenizer_max_length,
         cfg.intra_threads,
+        cfg.model_cache_max,
     ));
 
     // 启动默认模型（仅当配置了 INFERENCE_MODEL_DIR 且存在 model.onnx），再恢复各 agent 持久化的 active 模型

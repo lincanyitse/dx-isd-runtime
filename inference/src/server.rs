@@ -196,6 +196,9 @@ pub struct PredictRequest {
     pub multi_intent: Option<bool>,
     #[serde(default)]
     pub multi_segment: Option<bool>,
+    /// 可选：指定已登记的模型版本（全局查找，自动加载并缓存）；缺省用该 agent 当前生效的模型。
+    #[serde(default)]
+    pub model_version: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -274,11 +277,30 @@ fn predict_inner(
     if req.text.trim().is_empty() {
         return Err(ApiError::bad_request("text must not be empty"));
     }
-    let predictor = state.registry.get(agent_id).ok_or(ApiError {
-        status: StatusCode::SERVICE_UNAVAILABLE,
-        code: "MODEL_NOT_READY",
-        message: format!("no active model for agent '{agent_id}'"),
-    })?;
+    let predictor = match req.model_version.as_deref().map(str::trim) {
+        Some("") => {
+            return Err(ApiError::bad_request(
+                "model_version must not be blank when provided",
+            ))
+        }
+        Some(v) => state.registry.get_by_version(v).map_err(|e| match e {
+            crate::model_registry::VersionLookupError::NotFound(ver) => ApiError {
+                status: StatusCode::NOT_FOUND,
+                code: "MODEL_VERSION_NOT_FOUND",
+                message: format!("model version '{ver}' not found"),
+            },
+            crate::model_registry::VersionLookupError::LoadFailed(msg) => ApiError {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "MODEL_LOAD_FAILED",
+                message: format!("failed to load model version '{v}': {msg}"),
+            },
+        })?,
+        None => state.registry.get(agent_id).ok_or(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "MODEL_NOT_READY",
+            message: format!("no active model for agent '{agent_id}'"),
+        })?,
+    };
     let thresholds = state.current_thresholds();
     let top_k = clamp_top_k(req.top_k, state.default_top_k);
 

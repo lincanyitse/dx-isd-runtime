@@ -37,6 +37,7 @@ fn router() -> Router {
         hf_home: "target/hf-cache".into(),
         python_home: "target/pyhome".into(),
         python_site: None,
+        model_cache_max: 8,
     };
     let dir = demo_dir();
     let predictor = Arc::new(
@@ -320,6 +321,7 @@ async fn model_package_upload_and_download_via_http() {
         hf_home: root.join("hf"),
         python_home: root.join("pyhome"),
         python_site: None,
+        model_cache_max: 8,
     };
     let dir = demo_dir();
     let predictor = Arc::new(
@@ -409,6 +411,7 @@ async fn slots_config_and_predict_503_when_unconfigured() {
         hf_home: root.join("hf"),
         python_home: root.join("pyhome"),
         python_site: None,
+        model_cache_max: 8,
     };
     let registry = Arc::new(intent_inference::model_registry::ModelRegistry::new(
         &root,
@@ -490,6 +493,7 @@ async fn model_upload_body_limit_exceeds_default_2mb() {
         hf_home: root.join("hf"),
         python_home: root.join("pyhome"),
         python_site: None,
+        model_cache_max: 8,
     };
     let dir = demo_dir();
     let predictor = Arc::new(
@@ -557,4 +561,26 @@ async fn model_upload_body_limit_exceeds_default_2mb() {
         String::from_utf8_lossy(&body_bytes)
     );
     std::fs::remove_dir_all(&root).ok();
+}
+
+#[tokio::test]
+async fn predict_model_version_not_found_and_blank() {
+    let app = router();
+    // 指定不存在的版本 → 404 MODEL_VERSION_NOT_FOUND
+    let (status, json) = post_predict(
+        &app,
+        serde_json::json!({"text": "今天天气怎么样", "model_version": "nonexistent-v999"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
+    assert_eq!(json["code"], "MODEL_VERSION_NOT_FOUND", "{json}");
+
+    // 空字符串 → 400
+    let (status2, json2) = post_predict(
+        &app,
+        serde_json::json!({"text": "今天天气怎么样", "model_version": "   "}),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::BAD_REQUEST, "{json2}");
+    assert_eq!(json2["code"], "INVALID_ARGUMENT", "{json2}");
 }

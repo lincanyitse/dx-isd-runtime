@@ -74,6 +74,7 @@ INFERENCE_ADDR=127.0.0.1:8080 ./target/debug/intent-inference
 | `INFERENCE_ACCEPT_THRESHOLD` | `0.85` | accept 置信度阈值 τ（0–1） |
 | `INFERENCE_MARGIN_THRESHOLD` | `0.10` | top1−top2 最小差 δ（< δ → clarify） |
 | `INFERENCE_TOP_K` | `3` | 默认返回候选数（1–10） |
+| `INFERENCE_MODEL_CACHE_MAX` | `8` | `predict` 按 `model_version` 指定的非激活模型内存缓存上限（LRU 淘汰，1–128） |
 | `INFERENCE_MAX_BODY_BYTES` | `8388608`（8 MB） | 普通请求体上限；模型包导入单独上限 2 GB |
 | `DX_ISD_RUNTIME_DIR` | 平台缓存目录 | 单文件二进制自释放根目录（Linux `~/.cache/dx-isd/runtime-<hash>`，Windows `%LOCALAPPDATA%\dx-isd\...`） |
 
@@ -84,6 +85,10 @@ INFERENCE_ADDR=127.0.0.1:8080 ./target/debug/intent-inference
 3. 启动末尾调用 `registry.restore_active()`，从磁盘恢复各 agent 上次生效版本。
 
 Rust 侧不内置任何意图清单；标签和工具映射均来自模型目录或接口配置。训练数据与示例标签仅位于 `training/data/`，用于演示训练与契约测试。
+
+## 支持的基座模型架构
+
+不局限于 `bert-base-chinese`：训练侧使用 `AutoTokenizer` + `AutoModelForSequenceClassification`，支持 HuggingFace transformers 的编码器分类模型（BERT、RoBERTa、MacBERT、ERNIE、ALBERT、DeBERTa、DistilBERT 等）。导出 ONNX 时按模型 `forward` 签名自动决定是否包含 `token_type_ids`，Rust 推理端按 ONNX 模型实际声明的输入张量列表动态构造输入，并读取模型目录 `preprocess.json` 控制是否小写/占位符替换。`predict` 的 `model_version` 参数指**已训练导出的模型版本号**（不是 `bert-base-chinese` 这种未微调底座名；指定底座训练请用 `training-runs` 的 `base_model`）。
 
 ## 接口
 
@@ -101,7 +106,10 @@ Prometheus 文本格式（`inference_requests_total`、`inference_errors_total`�
 
 ### `POST /v1/agents/{id}/predict`
 
-请求：`{"text": "...", "top_k": 3, "multi_intent": false, "multi_segment": false}`
+请求：`{"text": "...", "top_k": 3, "multi_intent": false, "multi_segment": false, "model_version": "可选-指定模型版本"}`
+
+- `model_version`（可选）：全局按模型版本号查找本地已登记的模型（已导入或已训练完成），未加载时自动加载并预热后放入内存 LRU 缓存（默认最多 8 个非激活模型，`INFERENCE_MODEL_CACHE_MAX` 可调，各 agent 当前激活的 active 模型常驻不淘汰）。缺省或传空以外的未传字段时走 `agent_id` 的当前 active 模型（无则回退默认模型）。
+- 指定 `model_version` 只影响本次请求，**不改变**任何 agent 的 active 槽位；查找范围是全局模型池（跨 agent 已登记版本均可命中）。版本不存在返回 `404 MODEL_VERSION_NOT_FOUND`，模型文件缺失/加载失败返回 `503 MODEL_LOAD_FAILED`，空白字符串返回 `400 INVALID_ARGUMENT`。
 
 响应字段：`intent`、`confidence`、`candidates[{intent,score}]`、`intents?[{intent,confidence,tool}]`、`segments?[{text,start,end,intent,confidence,slots,decision}]`、`slots[{slot,text,start,end}]`、`decision`（`accept` / `clarify` / `fallback`）、`tool`（string | null）、`model_version`、`request_id`。
 

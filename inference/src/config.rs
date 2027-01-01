@@ -25,6 +25,8 @@ pub struct Config {
     pub hf_home: std::path::PathBuf,
     pub python_home: std::path::PathBuf,
     pub python_site: Option<String>,
+    /// 按 model_version 指定的非激活模型内存缓存上限（LRU 淘汰）。
+    pub model_cache_max: usize,
 }
 
 impl Config {
@@ -87,6 +89,12 @@ impl Config {
             hf_home,
             python_home,
             python_site: std::env::var("INFERENCE_PYTHON_SITE").ok(),
+            model_cache_max: env_or(
+                "INFERENCE_MODEL_CACHE_MAX",
+                &crate::model_registry::DEFAULT_MODEL_CACHE_MAX.to_string(),
+            )
+            .parse::<usize>()
+            .map_err(|e| format!("invalid INFERENCE_MODEL_CACHE_MAX: {e}"))?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -115,6 +123,9 @@ impl Config {
         }
         if self.intra_threads == 0 || self.intra_threads > 32 {
             return Err("INFERENCE_INTRA_THREADS must be in [1, 32]".into());
+        }
+        if self.model_cache_max == 0 || self.model_cache_max > 128 {
+            return Err("INFERENCE_MODEL_CACHE_MAX must be in [1, 128]".into());
         }
         Ok(())
     }
@@ -153,6 +164,7 @@ mod tests {
             hf_home: "target/hf-cache".into(),
             python_home: "target/pyhome".into(),
             python_site: None,
+            model_cache_max: 8,
         }
     }
 

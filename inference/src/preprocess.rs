@@ -127,22 +127,104 @@ pub struct Processed {
     pub slots: Vec<Slot>,
 }
 
+/// 模型级文本预处理配置（来自模型目录的 preprocess.json；字段缺失时沿用默认）。
+#[derive(Debug, Clone)]
+pub struct PreprocessOptions {
+    pub lowercase: bool,
+    pub normalize_fullwidth: bool,
+    pub collapse_whitespace: bool,
+    pub strip_emoji: bool,
+    /// None 表示配置文件里没写 placeholders（用默认四项）；Some(空列表) 表示显式不做占位符替换。
+    pub placeholders: Option<Vec<String>>,
+}
+
+impl Default for PreprocessOptions {
+    fn default() -> Self {
+        Self {
+            lowercase: true,
+            normalize_fullwidth: true,
+            collapse_whitespace: true,
+            strip_emoji: true,
+            placeholders: None,
+        }
+    }
+}
+
+impl PreprocessOptions {
+    pub fn from_model_dir(dir: &std::path::Path) -> Self {
+        let mut opts = Self::default();
+        let Ok(raw) = std::fs::read_to_string(dir.join("preprocess.json")) else {
+            return opts;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return opts;
+        };
+        if let Some(b) = v.get("lowercase").and_then(|x| x.as_bool()) {
+            opts.lowercase = b;
+        }
+        if let Some(b) = v.get("normalize_fullwidth").and_then(|x| x.as_bool()) {
+            opts.normalize_fullwidth = b;
+        }
+        if let Some(b) = v.get("collapse_whitespace").and_then(|x| x.as_bool()) {
+            opts.collapse_whitespace = b;
+        }
+        if let Some(b) = v.get("strip_emoji").and_then(|x| x.as_bool()) {
+            opts.strip_emoji = b;
+        }
+        if let Some(obj) = v.get("placeholders").and_then(|x| x.as_object()) {
+            let order = ["phone", "url", "order_id", "amount"];
+            let mut list: Vec<String> = order
+                .iter()
+                .filter(|k| obj.contains_key(**k))
+                .map(|s| s.to_string())
+                .collect();
+            for k in obj.keys() {
+                if !list.contains(k) {
+                    list.push(k.clone());
+                }
+            }
+            opts.placeholders = Some(list);
+        }
+        opts
+    }
+}
+
+/// 归一化：按配置做全角转半角 → 小写 → 去 emoji → 压缩空白。
+pub fn normalize_with(text: &str, opts: &PreprocessOptions) -> String {
+    let p = patterns();
+    let step1 = if opts.normalize_fullwidth {
+        text.chars()
+            .map(|c| match c {
+                '\u{3000}' => ' ',
+                c if ('\u{FF01}'..='\u{FF5E}').contains(&c) => {
+                    char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
+                }
+                c => c,
+            })
+            .collect::<String>()
+    } else {
+        text.to_string()
+    };
+    let step2 = if opts.lowercase {
+        step1.to_lowercase()
+    } else {
+        step1
+    };
+    let step3 = if opts.strip_emoji {
+        p.emoji.replace_all(&step2, "").into_owned()
+    } else {
+        step2
+    };
+    if opts.collapse_whitespace {
+        step3.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        step3
+    }
+}
+
 /// 归一化：NFKC 近似 → 小写 → 去 emoji → 压缩空白。
 pub fn normalize(text: &str) -> String {
-    let p = patterns();
-    let nfkc: String = text
-        .chars()
-        .map(|c| match c {
-            '\u{3000}' => ' ',
-            c if ('\u{FF01}'..='\u{FF5E}').contains(&c) => {
-                char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
-            }
-            c => c,
-        })
-        .collect();
-    let lower = nfkc.to_lowercase();
-    let no_emoji = p.emoji.replace_all(&lower, "");
-    no_emoji.split_whitespace().collect::<Vec<_>>().join(" ")
+    normalize_with(text, &PreprocessOptions::default())
 }
 
 /// 边界检查替换：仅当匹配两侧都不与 boundary 字符相邻时替换。
@@ -165,16 +247,33 @@ fn replace_bounded(text: &str, re: &Regex, token: &str, boundary: fn(char) -> bo
     out
 }
 
-/// 归一化 → 占位符替换（与 Python `preprocess` 等价）。
+/// 归一化 → 占位符替换（默认规则，与 Python `preprocess` 等价）。
 pub fn preprocess(text: &str) -> String {
+    preprocess_with(text, &PreprocessOptions::default())
+}
+
+/// 按 PreprocessOptions 做预处理（供加载了 preprocess.json 的模型使用）。
+pub fn preprocess_with(text: &str, opts: &PreprocessOptions) -> String {
     let p = patterns();
-    let mut out = normalize(text);
-    out = replace_bounded(&out, &p.phone, "<phone>", |c| c.is_ascii_digit());
-    out = p.url.replace_all(&out, "<url>").into_owned();
-    out = replace_bounded(&out, &p.order_id, "<order_id>", |c| {
-        c.is_ascii_alphanumeric()
-    });
-    out = p.amount.replace_all(&out, "<amount>").into_owned();
+    let mut out = normalize_with(text, opts);
+    let default_keys = ["phone", "url", "order_id", "amount"];
+    let keys: Vec<&str> = match &opts.placeholders {
+        Some(list) => list.iter().map(|s| s.as_str()).collect(),
+        None => default_keys.to_vec(),
+    };
+    for key in keys {
+        match key {
+            "phone" => out = replace_bounded(&out, &p.phone, "<phone>", |c| c.is_ascii_digit()),
+            "url" => out = p.url.replace_all(&out, "<url>").into_owned(),
+            "order_id" => {
+                out = replace_bounded(&out, &p.order_id, "<order_id>", |c| {
+                    c.is_ascii_alphanumeric()
+                })
+            }
+            "amount" => out = p.amount.replace_all(&out, "<amount>").into_owned(),
+            _ => {}
+        }
+    }
     out
 }
 
@@ -283,5 +382,49 @@ mod tests {
             .iter()
             .all(|s| s.slot != "phone" || s.text == "13812345678"));
         assert_eq!(out.iter().filter(|s| s.slot == "phone").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod preprocess_opts_tests {
+    use super::*;
+
+    #[test]
+    fn default_options_match_legacy_preprocess() {
+        let s = "联系电话：１３８１２３４５６７８，HELLO 😀  https://a.com";
+        assert_eq!(
+            preprocess(s),
+            preprocess_with(s, &PreprocessOptions::default())
+        );
+    }
+
+    #[test]
+    fn custom_options_disable_lowercase_and_placeholders() {
+        let opts = PreprocessOptions {
+            lowercase: false,
+            placeholders: Some(Vec::new()),
+            ..PreprocessOptions::default()
+        };
+        let out = preprocess_with("Call 13812345678 Now", &opts);
+        assert_eq!(out, "Call 13812345678 Now", "{out}");
+    }
+
+    #[test]
+    fn from_model_dir_reads_json() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-tmp/preprocess_json_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("preprocess.json"),
+            r#"{"lowercase":false,"placeholders":{}}"#,
+        )
+        .unwrap();
+        let opts = PreprocessOptions::from_model_dir(&dir);
+        assert!(!opts.lowercase);
+        assert_eq!(
+            preprocess_with("HELLO 13812345678", &opts),
+            "HELLO 13812345678"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

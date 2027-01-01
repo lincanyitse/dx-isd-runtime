@@ -241,7 +241,7 @@ All endpoints below are implemented by this binary; the authoritative schema is 
 | --- | --- | --- |
 | `GET` | `/healthz` | `{"status":"ok","model_version":"..."}` |
 | `GET` | `/metrics` | Prometheus text metrics |
-| `POST` | `/v1/agents/{id}/predict` | Intent + confidence + candidates + slots + decision + tool (503 `MODEL_NOT_READY` if no model) |
+| `POST` | `/v1/agents/{id}/predict` | Intent + confidence + candidates + slots + decision + tool; optional `model_version` selects a specific registered model version (404 `MODEL_VERSION_NOT_FOUND` if unknown) |
 | `POST` | `/v1/config` | Hot-update `accept_threshold` and `margin_threshold` |
 | `PUT` | `/v1/agents/{id}/labels` | Save local label table (used by later training runs if they omit `labels`) |
 | `GET` | `/v1/agents/{id}/slots` | Read slot regex rules |
@@ -272,6 +272,7 @@ Errors use `{"code","message","request_id"}`; `x-request-id` is also returned on
 | `INFERENCE_ACCEPT_THRESHOLD` | `0.85` | Minimum confidence for `accept` |
 | `INFERENCE_MARGIN_THRESHOLD` | `0.10` | Minimum top1−top2 gap; smaller → `clarify` |
 | `INFERENCE_TOP_K` | `3` | Default number of candidates (1–10) |
+| `INFERENCE_MODEL_CACHE_MAX` | `8` | LRU cache size for non-active models loaded via `predict`'s `model_version` parameter |
 | `INFERENCE_MAX_BODY_BYTES` | `8388608` (8 MB) | JSON body limit (model package import has a separate 2 GB limit) |
 
 ## Deploy on a server with systemd

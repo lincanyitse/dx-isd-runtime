@@ -181,3 +181,22 @@ def test_write_export_bundle_writes_tool_map(tmp_path):
     assert manifest["version"] == "v-tool-1"
     assert manifest["tool_map"] == tool_map
     assert LabelTable.from_file(dst / "labels.json").tools == tool_map
+
+
+def test_resolve_input_names_adapts_to_forward_signature():
+    from intent_training.export import resolve_input_names
+
+    class FakeBert:
+        def forward(self, input_ids=None, attention_mask=None, token_type_ids=None):
+            return None
+
+    class FakeDistilBert:
+        def forward(self, input_ids=None, attention_mask=None):
+            return None
+
+    assert resolve_input_names(FakeBert()) == [
+        "input_ids",
+        "attention_mask",
+        "token_type_ids",
+    ]
+    assert resolve_input_names(FakeDistilBert()) == ["input_ids", "attention_mask"]

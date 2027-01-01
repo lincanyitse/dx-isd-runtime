@@ -64,6 +64,8 @@ paths:
                 $ref: "#/components/schemas/PredictResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/ModelVersionNotFound"
         "503":
           $ref: "#/components/responses/ModelNotReady"
   /v1/config:
@@ -418,7 +420,13 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     ModelNotReady:
-      description: 无可用模型
+      description: 无可用模型（未配置模型 503 时 code=MODEL_NOT_READY；指定版本加载失败时 code=MODEL_LOAD_FAILED）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ModelVersionNotFound:
+      description: 指定的 model_version 未在本地模型记录中找到（code=MODEL_VERSION_NOT_FOUND）
       content:
         application/json:
           schema:
@@ -502,6 +510,9 @@ components:
         top_k: { type: integer, minimum: 1, maximum: 10 }
         multi_intent: { type: boolean, default: false }
         multi_segment: { type: boolean, default: false }
+        model_version:
+          type: string
+          description: 可选：指定已登记的模型版本号（全局按版本查找，自动加载并 LRU 缓存）；缺省使用该 agent 当前激活的模型。不指定或指定时不影响该 agent 当前激活模型。
     PredictResponse:
       type: object
       required: [intent, confidence, candidates, slots, decision, model_version, request_id]

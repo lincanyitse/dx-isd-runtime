@@ -18,13 +18,16 @@ use ort::value::Value;
 use tokenizers::Tokenizer;
 
 use crate::model::{build_prediction, default_tool, load_labels, load_tool_map, Prediction};
-use crate::preprocess::preprocess;
+use crate::preprocess::{preprocess_with, PreprocessOptions};
 
 pub struct OnnxPredictor {
     session: Mutex<Session>,
     tokenizer: Tokenizer,
     labels: Vec<String>,
     tools: HashMap<String, String>,
+    preprocess_opts: PreprocessOptions,
+    input_names: Vec<String>,
+    output_name: String,
     version: String,
     max_length: usize,
 }
@@ -57,15 +60,40 @@ impl OnnxPredictor {
         let tokenizer = Tokenizer::from_file(&tokenizer_path)
             .map_err(|e| format!("cannot load {}: {e}", tokenizer_path.display()))?;
 
+        let input_names: Vec<String> = session
+            .inputs()
+            .iter()
+            .map(|i| i.name().to_string())
+            .collect();
+        let output_name = session
+            .outputs()
+            .iter()
+            .find(|o| o.name() == "logits")
+            .or_else(|| session.outputs().first())
+            .map(|o| o.name().to_string())
+            .ok_or_else(|| "model has no outputs".to_string())?;
+
         let labels = load_labels(model_dir)?;
+
+        // manifest.json 里可记录训练时的 max_length，优先于全局环境变量
+        let effective_max_len = std::fs::read_to_string(model_dir.join("manifest.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("max_length").and_then(|m| m.as_u64()))
+            .map(|m| m as usize)
+            .filter(|m| *m > 0 && *m <= 512)
+            .unwrap_or(max_length);
 
         Ok(Self {
             session: Mutex::new(session),
             tokenizer,
             labels,
             tools: load_tool_map(model_dir),
+            preprocess_opts: PreprocessOptions::from_model_dir(model_dir),
+            input_names,
+            output_name,
             version: version.to_string(),
-            max_length,
+            max_length: effective_max_len,
         })
     }
 
@@ -90,24 +118,38 @@ impl OnnxPredictor {
 
 impl crate::model::Predictor for OnnxPredictor {
     fn predict(&self, text: &str) -> Result<Prediction, String> {
-        let processed = preprocess(text);
+        let processed = preprocess_with(text, &self.preprocess_opts);
         let [input_ids, attention, token_types] = self.encode(&processed)?;
+
+        let mut feeds: Vec<(String, Value)> = Vec::with_capacity(self.input_names.len());
+        for name in &self.input_names {
+            let arr = match name.as_str() {
+                "input_ids" => input_ids.clone(),
+                "attention_mask" => attention.clone(),
+                "token_type_ids" => token_types.clone(),
+                other => {
+                    return Err(format!(
+                        "unsupported model input '{other}' (supported: input_ids, attention_mask, token_type_ids)"
+                    ))
+                }
+            };
+            let value: ort::value::DynValue = Value::from_array(arr)
+                .map(|v| v.into())
+                .map_err(|e| format!("convert input {name}: {e}"))?;
+            feeds.push((name.clone(), value));
+        }
 
         let mut session = self.session.lock().map_err(|_| "session poisoned")?;
         let outputs = session
-            .run(ort::inputs![
-                "input_ids" => Value::from_array(input_ids)
-                    .map_err(|e| format!("ort input_ids: {e}"))?,
-                "attention_mask" => Value::from_array(attention)
-                    .map_err(|e| format!("ort attention_mask: {e}"))?,
-                "token_type_ids" => Value::from_array(token_types)
-                    .map_err(|e| format!("ort token_type_ids: {e}"))?,
-            ])
-            .map_err(|e| format!("ort run: {e}"))?;
+            .run(feeds)
+            .map_err(|e| format!("ort run (inputs {:?}): {e}", self.input_names))?;
 
-        let (_shape, logits) = outputs["logits"]
+        let extracted = outputs
+            .get(self.output_name.as_str())
+            .ok_or_else(|| format!("output '{}' not found in session outputs", self.output_name))?
             .try_extract_tensor::<f32>()
-            .map_err(|e| format!("ort extract: {e}"))?;
+            .map_err(|e| format!("ort extract {}: {e}", self.output_name))?;
+        let (_shape, logits) = extracted;
         if logits.is_empty() {
             return Err("ort: empty logits".into());
         }

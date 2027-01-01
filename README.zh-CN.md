@@ -241,7 +241,7 @@ INFERENCE_PYTHON_SITE=/path/to/train-venv/lib/python3.12/site-packages ./dx-isd-
 | --- | --- | --- |
 | `GET` | `/healthz` | `{"status":"ok","model_version":"..."}` |
 | `GET` | `/metrics` | Prometheus 文本指标 |
-| `POST` | `/v1/agents/{id}/predict` | 意图 + 置信度 + 候选 + 槽位 + 决策 + 工具（无模型时 503 `MODEL_NOT_READY`） |
+| `POST` | `/v1/agents/{id}/predict` | 意图 + 置信度 + 候选 + 槽位 + 决策 + 工具；可选 `model_version` 指定已登记模型版本（找不到返回 404 `MODEL_VERSION_NOT_FOUND`） |
 | `POST` | `/v1/config` | 热更新 `accept_threshold` / `margin_threshold` |
 | `PUT` | `/v1/agents/{id}/labels` | 保存本地标签表（后续训练请求未带 `labels` 时自动使用） |
 | `GET` | `/v1/agents/{id}/slots` | 查询槽位正则规则 |
@@ -272,6 +272,7 @@ INFERENCE_PYTHON_SITE=/path/to/train-venv/lib/python3.12/site-packages ./dx-isd-
 | `INFERENCE_ACCEPT_THRESHOLD` | `0.85` | `accept` 最低置信度 |
 | `INFERENCE_MARGIN_THRESHOLD` | `0.10` | top1−top2 最小分差，小于则 `clarify` |
 | `INFERENCE_TOP_K` | `3` | 默认候选数（1–10） |
+| `INFERENCE_MODEL_CACHE_MAX` | `8` | `predict` 指定 `model_version` 时的非激活模型 LRU 内存缓存上限 |
 | `INFERENCE_MAX_BODY_BYTES` | `8388608`（8 MB） | JSON 请求体上限（模型包导入另有 2 GB 独立上限） |
 
 ## 服务器 systemd 部署
